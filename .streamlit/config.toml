@@ -1,0 +1,6 @@
+# Only this computer can open the page, and Streamlit sends no usage statistics.
+[server]
+address = "localhost"
+
+[browser]
+gatherUsageStats = false
