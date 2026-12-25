@@ -40,8 +40,21 @@ class UnderstandingTests(unittest.TestCase):
         for city, code in CITY_TO_AIRPORT.items():
             for name in (city, city.title(), city.upper()):
                 with self.subTest(city=name):
-                    self.assertEqual(assign_airports(f"from {name} to ANC", AIRPORTS), {"origin": code, "dest": "ANC"})
-                    self.assertEqual(assign_airports(f"from ANC to {name}", AIRPORTS), {"origin": "ANC", "dest": code})
+                    self.assertEqual(assign_airports(f"from {name} to ADK", AIRPORTS), {"origin": code, "dest": "ADK"})
+                    self.assertEqual(assign_airports(f"from ADK to {name}", AIRPORTS), {"origin": "ADK", "dest": code})
+
+    def test_city_with_its_other_airport(self):
+        for name, code in {"Chicago Midway": "MDW", "chicago midway": "MDW", "Chicago, Midway": "MDW",
+                           "Midway, Chicago": "MDW", "Chicago (MDW)": "MDW", "Washington Dulles": "IAD",
+                           "New York LaGuardia": "LGA", "New York La Guardia": "LGA", "New York LGA": "LGA",
+                           "New York Newark": "EWR", "Houston Hobby": "HOU", "Dallas Love Field": "DAL",
+                           "New York JFK": "JFK", "Chicago": "ORD"}.items():
+            with self.subTest(name=name):
+                self.assertEqual(assign_airports(f"from {name} to ATL", AIRPORTS), {"origin": code, "dest": "ATL"})
+                self.assertEqual(assign_airports(f"from ATL to {name}", AIRPORTS), {"origin": "ATL", "dest": code})
+                self.assertEqual(assign_airports(f"to {name} from ATL", AIRPORTS), {"origin": "ATL", "dest": code})
+                self.assertEqual(assign_airports(name, AIRPORTS, "dest"), {"dest": code})
+        self.assertEqual(assign_airports("Chicago Miami", AIRPORTS), {"origin": "ORD", "dest": "MIA"})
 
     def test_unknown_san_city_is_not_san_diego(self):
         self.assertEqual(assign_airports("from ATL to San Angelo", AIRPORTS), {"origin": "ATL"})
@@ -68,6 +81,26 @@ class UnderstandingTests(unittest.TestCase):
         self.assertEqual(find_date("friday", FRIDAY), FRIDAY)
         self.assertEqual(find_date("next friday", FRIDAY), date(2027, 1, 1))
         self.assertEqual(find_date("next monday", FRIDAY), date(2026, 12, 28))
+        for text, day in {"mon": 28, "tues": 29, "Wed": 30, "thurs": 31, "fri": 25, "sat": 26, "SUN": 27}.items():
+            with self.subTest(text=text):
+                self.assertEqual(find_date(f"ATL to LAX {text} 9am", FRIDAY), date(2026, 12, day))
+        self.assertIsNone(find_date("from ATL to SAT at 9am", FRIDAY))
+
+    def test_airport_order_and_lowercase(self):
+        for text, origin, dest in [
+            ("to Boston from Denver", "DEN", "BOS"), ("fly to Boston from Denver", "DEN", "BOS"),
+            ("I need to be in Miami from Boston", "BOS", "MIA"), ("I want to fly from Denver to Seattle", "DEN", "SEA"),
+            ("I want to fly ATL to LAX", "ATL", "LAX"), ("Delta 9am atl to lax tomorrow", "ATL", "LAX"),
+            ("delta atl lax tomorrow", "ATL", "LAX"), ("atl-lax", "ATL", "LAX"), ("atlanta to lax", "ATL", "LAX"),
+            ("atl to lax sat", "ATL", "LAX"), ("ATL to LAX SAT", "ATL", "LAX"), ("SAT to LAX", "SAT", "LAX"),
+            ("from ATL to SAT", "ATL", "SAT"), ("what if from Boston instead of Denver", "BOS", None),
+            ("from Boston to the west coast, LAX", "BOS", "LAX"),
+            ("to Boston instead of Seattle", None, "BOS"), ("change it to sat", None, None),
+            ("how far is it to boston", None, "BOS"), ("what day to fly", None, None),
+        ]:
+            with self.subTest(text=text):
+                result = assign_airports(text, AIRPORTS)
+                self.assertEqual((result.get("origin"), result.get("dest")), (origin, dest))
 
 
 class ConversationTests(unittest.TestCase):
@@ -83,6 +116,41 @@ class ConversationTests(unittest.TestCase):
             with self.subTest(day=day):
                 bot, _ = chat("Delta from ATL to LAX at 9am", day)
                 self.assertEqual((bot.slots["origin"], bot.slots["dest"]), ("ATL", "LAX"))
+
+    def test_sat_answers_an_airport_question(self):
+        bot, _ = chat("Delta from ATL", "sat")
+        self.assertEqual((bot.slots["dest"], bot.slots["date"]), ("SAT", None))
+
+    def test_unknown_place_is_explained(self):
+        for messages in (["Delta from Atlanta to London tomorrow 9am"], ["delta from atlanta to london tomorrow 9am"],
+                         ["Delta from Atlanta tomorrow 9am", "London"], ["Delta from Atlanta tomorrow 9am", "to LHR"]):
+            with self.subTest(messages=messages):
+                bot, reply = chat(*messages)
+                self.assertIn("don't know a US airport for", reply)
+                self.assertIn("Where are you flying **to**?", reply)
+                self.assertIn("ATL → LAX", bot.reply("LAX"))
+
+    def test_unknown_place_keeps_a_complete_flight(self):
+        bot, reply = chat("Delta from ATL to LAX tomorrow 9am", "what if it goes to London?")
+        self.assertIn("I still have ATL → LAX", reply)
+        self.assertNotIn("% chance", reply)
+
+    def test_ordinary_words_are_not_unknown_places(self):
+        flight = "Delta from ATL to LAX tomorrow 9am"
+        for message in ("change it to Friday", "change to United", "change it to 5 pm", "I want to leave at noon",
+                        "Can I change to Sat", "move it from Fri to Mon", "switch to an hour later",
+                        "I would like to pay less, try friday"):
+            with self.subTest(message=message):
+                self.assertIn("% chance", chat(flight, message)[1])
+
+    def test_bad_date_keeps_the_time(self):
+        bot, reply = chat("Delta from ATL to LAX on 2019-05-05 at 9am")
+        self.assertIn("between 2023 and 2030", reply)
+        self.assertEqual(bot.slots["time"], time(9, 0))
+        self.assertIn("% chance", bot.reply("tomorrow"))
+        bot.reply("2030-12-31 at 11 pm")
+        self.assertIn("between 2023 and 2030", bot.reply("2 hours later"))
+        self.assertEqual((bot.slots["date"], bot.slots["time"]), (date(2030, 12, 31), time(23, 0)))
 
     def test_same_airport_twice_is_rejected_then_recovers(self):
         bot, reply = chat("Delta from Atlanta tomorrow 9am", "Atlanta")

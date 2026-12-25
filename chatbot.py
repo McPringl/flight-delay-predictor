@@ -32,6 +32,17 @@ CITY_TO_AIRPORT = {
     "new orleans": "MSY", "kansas city": "MCI", "st louis": "STL", "saint louis": "STL",
     "pittsburgh": "PIT", "raleigh": "RDU", "baltimore": "BWI", "fort lauderdale": "FLL",
     "oakland": "OAK", "orange county": "SNA", "indianapolis": "IND", "sacramento": "SMF",
+    "anchorage": "ANC", "cleveland": "CLE", "cincinnati": "CVG", "columbus": "CMH",
+    "milwaukee": "MKE", "memphis": "MEM", "buffalo": "BUF", "omaha": "OMA", "albuquerque": "ABQ",
+    "jacksonville": "JAX", "fort myers": "RSW", "el paso": "ELP", "boise": "BOI", "tucson": "TUS",
+    "tulsa": "TUL", "oklahoma city": "OKC", "louisville": "SDF", "hartford": "BDL", "reno": "RNO",
+    "love field": "DAL", "hobby": "HOU",
+}
+
+# Other airports of a city: "Chicago Midway" is one place (MDW), not ORD and MDW.
+OTHER_AIRPORTS = {
+    "ORD": {"MDW"}, "DCA": {"IAD", "BWI"}, "JFK": {"LGA", "EWR"}, "IAH": {"HOU"}, "DFW": {"DAL"},
+    "LAX": {"BUR", "ONT", "SNA"}, "SFO": {"OAK", "SJC"},
 }
 
 # Airline names people actually say -> code.
@@ -49,8 +60,22 @@ MONTHS = {
     "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10,
     "nov": 11, "november": 11, "dec": 12, "december": 12,
 }
-WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+# Monday first, short names too: "fri", "tues".
+WEEKDAY_PATTERNS = ["mon(?:day)?", "tue(?:s|sday)?", "wed(?:s|nesday)?", "thu(?:r|rs|rsday)?",
+                    "fri(?:day)?", "sat(?:urday)?", "sun(?:day)?"]
 MONTH_PATTERN = "|".join(sorted(MONTHS, key=len, reverse=True))
+
+# Airport codes that are also everyday words. They only count as airports in capitals.
+WORD_CODES = {"act", "bet", "bro", "day", "dec", "ear", "elm", "far", "fat", "hob", "jan", "law", "lit",
+              "mob", "pie", "pit", "pub", "rap", "row", "san", "sat", "sit", "sun", "usa"}
+# Words that can follow "from" or "to" without being a place ("to fly", "to 9 am", "to the ...").
+NOT_A_PLACE = {"a", "an", "and", "arrive", "ask", "at", "be", "book", "by", "catch", "change", "check", "depart",
+               "do", "find", "fly", "get", "go", "have", "here", "home", "in", "it", "know", "leave", "me",
+               "make", "midnight", "morning", "afternoon", "evening", "tonight", "my", "next", "noon", "on",
+               "see", "take", "that", "the", "there", "this", "today", "tomorrow", "travel", "try", "use",
+               "visit", "from", "to", "is", "will", "with", "late", "arriving", "leaving", "departing",
+               "around", "flight", "for", "what", "if", "or", "i", "airline", "airlines", "am", "pm",
+               "yes", "no", "ok", "okay", "thanks", "day", "later", "earlier", "instead"}
 
 MIN_DATE = date(2023, 1, 1)
 MAX_DATE = date(2030, 12, 31)
@@ -82,6 +107,37 @@ def find_flight_number(text: str, carriers: list[str]) -> tuple[int | None, str 
     return None, None
 
 
+def _is_weekday_not_airport(text: str, m: re.Match) -> bool:
+    """SAT and SUN are airports in "to SAT" or "SAT to LAX", and weekdays everywhere else."""
+    if m.group(0).upper() not in ("SAT", "SUN"):
+        return False
+    beside_keyword = (re.search(r"\b(from|to)\s+$", text[:m.start()], re.IGNORECASE)
+                      or re.match(r"\s+to\b", text[m.end():], re.IGNORECASE))
+    return not (m.group(0).isupper() and beside_keyword)
+
+
+def _merge_city_and_airport(text: str, found: list[tuple[int, str]],
+                            city_spans: list[tuple[int, int]]) -> list[tuple[int, str]]:
+    """Turn "Chicago Midway" (or "Midway, Chicago") into one mention of MDW."""
+    city_ends = dict(city_spans)
+    merged: list[tuple[int, str]] = []
+    previous_end = 0
+    for start, code in sorted(found):
+        end = city_ends.get(start, start + 3)
+        if merged and re.fullmatch(r"[\s,(/-]*", text[previous_end:start]):
+            first_start, first = merged[-1]
+            if first_start in city_ends and code in OTHER_AIRPORTS.get(first, ()):
+                merged[-1] = (first_start, code)
+                previous_end = end
+                continue
+            if start in city_ends and first in OTHER_AIRPORTS.get(code, ()):
+                previous_end = end
+                continue
+        merged.append((start, code))
+        previous_end = end
+    return merged
+
+
 def find_airports(text: str, airports: set[str], bare_code: bool = False) -> list[tuple[int, str]]:
     """Every airport mentioned, as (position in text, code), in order of appearance.
 
@@ -96,22 +152,32 @@ def find_airports(text: str, airports: set[str], bare_code: bool = False) -> lis
         for m in re.finditer(r"\b" + re.escape(city) + r"\b", lower):
             found.append((m.start(), code))
             city_spans.append(m.span())
-    for m in re.finditer(r"\b[A-Za-z]{3}\b", text):
+
+    # Three-letter words that are codes; the "San" of "San Francisco" is not one.
+    tokens = [m for m in re.finditer(r"\b[A-Za-z]{3}\b", text)
+              if m.group(0).upper() in airports
+              and not any(start <= m.start() < end for start, end in city_spans)]
+    if bare_code and len(tokens) == 1 and tokens[0].group(0) == text.strip():
+        return [(tokens[0].start(), text.strip().upper())]
+
+    # A lowercase code also counts next to another airport: "atl to lax", "atl lax".
+    spans = city_spans + [m.span() for m in tokens if m.group(0).lower() not in WORD_CODES]
+
+    def beside_airport(m: re.Match) -> bool:
+        gap = r"\s*(?:\s|-|>|→|\bto\b)\s*"
+        return any(re.fullmatch(gap, lower[m.end():start]) or re.fullmatch(gap, lower[end:m.start()])
+                   for start, end in spans)
+
+    for m in tokens:
         token = m.group(0)
-        if token.upper() not in airports:
+        if _is_weekday_not_airport(text, m):
             continue
-        if any(start <= m.start() < end for start, end in city_spans):
-            continue                              # the "San" of "San Francisco" is not the code SAN
-        if bare_code and text.strip() == token:
+        if token in ("JAN", "DEC") and re.match(r"\s+\d", text[m.end():]):
+            continue                              # "JAN 5" is a date
+        after_keyword = re.search(r"\b(from|to)\s*$", lower[:m.start()]) is not None
+        if token.isupper() or (token.lower() not in WORD_CODES and (after_keyword or beside_airport(m))):
             found.append((m.start(), token.upper()))
-            continue
-        if token.lower() == "san" and not token.isupper():
-            continue                              # start of a city we don't know ("San Angelo")
-        before = lower[:m.start()]
-        after_keyword = re.search(r"\b(from|to)\s*$", before) is not None
-        if token.isupper() or after_keyword:      # "ATL" or "to lax", not "the" or "see"
-            found.append((m.start(), token.upper()))
-    return sorted(found)
+    return _merge_city_and_airport(text, found, city_spans)
 
 
 def assign_airports(text: str, airports: set[str], bare_slot: str = "origin",
@@ -126,42 +192,73 @@ def assign_airports(text: str, airports: set[str], bare_slot: str = "origin",
         return {}
     lower = text.lower()
     from_m = re.search(r"\bfrom\b", lower)
-    # Use the "to" that comes before a destination airport, so "I want to fly ... to Seattle" works.
-    to_positions = [m.start() for m in re.finditer(r"\bto\b", lower)
-                    if any(p > m.start() for p, _ in mentions)
-                    and (from_m is None or m.start() > from_m.start())]
-    to_pos = to_positions[0] if to_positions else None
+    # Airports right after "to" are destinations, in any order: "to Boston from Denver".
+    after_to = [(p, c) for p, c in mentions if re.search(r"\bto\s+(?:the\s+)?$", lower[:p])]
+    others = [(p, c) for p, c in mentions if (p, c) not in after_to]
     result = {}
 
-    if from_m and to_pos is not None:
-        origin_candidates = [c for p, c in mentions if from_m.start() < p < to_pos]
-        if not origin_candidates:
-            origin_candidates = [c for p, c in mentions if p < to_pos]
-        dest_candidates = [c for p, c in mentions if p > to_pos]
-        if origin_candidates:
-            result["origin"] = origin_candidates[0]
-        if dest_candidates:
-            result["dest"] = next((c for c in dest_candidates if c != result.get("origin")), None)
-    elif from_m:
-        candidates = [c for p, c in mentions if p > from_m.start()]
-        if candidates:
-            result["origin"] = candidates[0]
-    elif to_pos is not None:
-        # "ATL to LAX": airport before "to" is the origin, after it the destination.
-        before = [c for p, c in mentions if p < to_pos]
-        after = [c for p, c in mentions if p > to_pos]
-        if before:
-            result["origin"] = before[0]
-        if after:
-            result["dest"] = next((c for c in after if c != result.get("origin")), None)
+    if from_m:
+        origins = [c for p, c in others if p > from_m.start()]
+        dests = [c for _, c in after_to] + [c for p, c in others if p < from_m.start()]
+        to_m = re.search(r"\bto\b", lower[from_m.end():])
+        if to_m:                                  # "from Boston to the west coast, LAX"
+            dests += [c for p, c in others if p > from_m.end() + to_m.start()]
+    elif after_to:
+        # "ATL to LAX": the airport before "to" is the origin.
+        origins = [c for p, c in others if p < after_to[0][0]]
+        dests = [c for _, c in after_to]
     else:
         codes = [c for _, c in mentions]
         if len(set(codes)) == 1:
-            result[bare_slot] = codes[0]
-        else:
-            result["origin"] = codes[0]
-            result["dest"] = next(c for c in codes if c != codes[0])
-    return {k: v for k, v in result.items() if v}
+            # "to sunny Miami" is still a destination.
+            slot = "dest" if re.search(r"\bto\b", lower[:mentions[0][0]]) else bare_slot
+            return {slot: codes[0]}
+        origins, dests = codes[:1], codes[1:]
+
+    if origins:
+        result["origin"] = origins[0]
+    dest = next((c for c in dests if c != result.get("origin")), None)
+    if dest:
+        result["dest"] = dest
+    return result
+
+
+def find_unknown_places(text: str, airports: set[str], missing: list[str],
+                        asked: str | None = None) -> dict[str, str]:
+    """Places after "from" or "to" that we can't match to an airport, e.g. {"dest": "London"}.
+
+    missing: details the chat still needs once this message is understood.
+    asked: the airport slot the chat just asked about, so a bare "London" is its answer.
+    """
+    known = {p for p, _ in find_airports(text, airports)}
+
+    def is_place(word: str) -> bool:
+        lower = word.lower()
+        return (lower not in NOT_A_PLACE and lower not in AIRLINE_WORDS and lower not in MONTHS
+                and lower not in WORD_CODES - {"san"}
+                and not any(re.fullmatch(day, lower) for day in WEEKDAY_PATTERNS))
+
+    unknown: dict[str, str] = {}
+    for m in re.finditer(r"\b(from|to)\s+(?=([A-Za-z]))", text, re.IGNORECASE):
+        if m.end() in known:
+            continue
+        words = []
+        for w in re.finditer(r"\s*([A-Za-z][\w'.-]*)", text[m.end():]):
+            if w.start() != (words[-1][1] if words else 0) or not is_place(w.group(1)):
+                break
+            words.append((w.group(1), w.end()))
+        if not words or any(m.end() <= p < m.end() + words[-1][1] for p in known):
+            continue                              # "to sunny Miami" does name an airport
+        # In lowercase it could be any verb ("to pay"), so only trust it for an airport we still
+        # need, when we asked for it or the message names the other airport.
+        slot = "origin" if m.group(1).lower() == "from" else "dest"
+        if words[0][0][0].isupper() or (slot in missing and (slot == asked or known)):
+            unknown.setdefault(slot, " ".join(w for w, _ in words[:3]).rstrip("."))
+    if not unknown and not known and asked:
+        bare = re.fullmatch(r"[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z.'-]+){0,2}", text.strip())
+        if bare and all(is_place(w) for w in text.split()):
+            unknown[asked] = text.strip()
+    return unknown
 
 
 def find_date(text: str, today: date) -> date | None:
@@ -192,10 +289,12 @@ def find_date(text: str, today: date) -> date | None:
     m = re.search(r"\bin (\d{1,3}) days?\b", lower)
     if m:
         return today + timedelta(days=int(m.group(1)))
-    for i, name in enumerate(WEEKDAYS):
-        if re.search(r"\b" + name + r"\b", lower):
+    for i, name in enumerate(WEEKDAY_PATTERNS):
+        for m in re.finditer(r"\b(?:" + name + r")\b", text, re.IGNORECASE):
+            if m.group(0).upper() in ("SAT", "SUN") and not _is_weekday_not_airport(text, m):
+                continue                                               # "to SAT" is San Antonio
             days = (i - today.weekday()) % 7                           # this coming weekday
-            if days == 0 and re.search(r"\bnext\s+" + name + r"\b", lower):
+            if days == 0 and re.search(r"\bnext\s+(?:" + name + r")\b", lower):
                 days = 7                                               # "next friday" said on a Friday
             return today + timedelta(days=days)
     return None
@@ -311,7 +410,13 @@ class FlightChat:
         if re.search(r"\b(why|explain|reason|reasons)\b", lower):
             return self._explain()
 
-        updates = self._extract(text)
+        missing = self._missing()
+        asked = missing[0] if missing and missing[0] in ("origin", "dest") else None
+        updates = self._extract(text, asked)
+        still_missing = [slot for slot in missing if slot not in updates]
+        unknown = {slot: place
+                   for slot, place in find_unknown_places(text, self.airports, still_missing, asked).items()
+                   if slot not in updates}
         shift = find_hour_shift(text)
         if shift is not None and self.slots["time"] is not None:
             day = updates.get("date") or self.slots["date"]
@@ -323,27 +428,42 @@ class FlightChat:
         if not updates:
             if re.search(r"^(hi|hello|hey|hiya|good (morning|afternoon|evening))\b", lower):
                 return self.greeting()
-            return ("Sorry, I didn't catch a flight detail in that. " + self._ask_next())
+            if not unknown:
+                return "Sorry, I didn't catch a flight detail in that. " + self._ask_next()
 
         # A flight number belongs to its airline: "what about Delta?" must not turn UA 100 into DL 100.
         if self.slots["carrier"] and updates.get("carrier", self.slots["carrier"]) != self.slots["carrier"]:
             updates.setdefault("flight_num", None)
 
-        for key, value in updates.items():
-            if key == "date" and not (MIN_DATE <= value <= MAX_DATE):
-                return "I can check flights between 2023 and 2030 only. Which date should I use?"
-            self.slots[key] = value
+        bad_date = "date" in updates and not (MIN_DATE <= updates["date"] <= MAX_DATE)
+        if bad_date:
+            del updates["date"]                      # keep the other details from the message
+            if shift is not None and self.slots["time"] is not None:
+                updates.pop("time", None)            # the shifted time belongs to the rejected date
+        self.slots.update(updates)
         if self.slots["origin"] and self.slots["origin"] == self.slots["dest"]:
             self.slots["dest"] = None
             return ("The origin and destination can't be the same airport. "
                     "Where are you flying **to**?")
+        if bad_date:
+            return "I can check flights between 2023 and 2030 only. Which date should I use?"
+        if unknown:
+            return self._unknown_place(unknown)
 
         if self._missing():
             return self._summary_so_far() + self._ask_next()
         return self._answer()
 
     # ---- helpers -------------------------------------------------------
-    def _extract(self, text: str) -> dict:
+    def _unknown_place(self, unknown: dict[str, str]) -> str:
+        places = " or ".join(f"*{place}*" for place in unknown.values())
+        note = (f"I don't know a US airport for {places}. Try a big city nearby, "
+                "or the 3-letter airport code, such as ATL.\n\n")
+        if self._missing():
+            return note + self._summary_so_far() + self._ask_next()
+        return note + f"I still have {self.slots['origin']} → {self.slots['dest']} for your flight."
+
+    def _extract(self, text: str, asked: str | None) -> dict:
         found: dict = {}
         carrier = find_airline(text, self.carriers)
         flight_num, flight_carrier = find_flight_number(text, self.carriers)
@@ -354,10 +474,11 @@ class FlightChat:
         if flight_num is not None:
             found["flight_num"] = flight_num
         waiting_for_dest = self.slots["origin"] and not self.slots["dest"]
-        # Only while an airport is missing: later on, "sat" means Saturday, not San Antonio (SAT).
-        waiting_for_airport = not (self.slots["origin"] and self.slots["dest"])
+        # Only when asked for an airport: otherwise "sat" means Saturday, not San Antonio (SAT).
         found.update(assign_airports(text, self.airports, "dest" if waiting_for_dest else "origin",
-                                     bare_code=waiting_for_airport))
+                                     bare_code=asked is not None))
+        if len(text) == 3 and asked in found:
+            return found                             # "sat" answered the airport question
         day = find_date(text, self.today_fn())
         if day:
             found["date"] = day
