@@ -20,7 +20,6 @@ from artifacts import load_artifacts
 
 ROOT = Path(__file__).parent
 MODEL_DIR = ROOT / "models"
-DATA_DIR = ROOT / "data"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 FORECAST_DAYS = 16
 
@@ -49,7 +48,7 @@ def load_model():
 @st.cache_data
 def load_airport_coordinates() -> dict:
     """IATA code -> (lat, lon), used for the live weather forecast."""
-    table = pd.read_parquet(DATA_DIR / "airports.parquet")
+    table = pd.read_parquet(MODEL_DIR / "airports.parquet")
     return {row.iata: (row.lat, row.lon) for row in table.itertuples()}
 
 
@@ -96,11 +95,13 @@ def weather_for(origin: str, flight_day: date, dep_hour: int, artifacts: dict) -
 
     # 2) Typical weather for this airport, month and hour (from 2023-2024 history).
     climo = artifacts["climatology"]
-    row = climo[(climo["origin"] == origin) & (climo["month"] == flight_day.month)
-                & (climo["dep_hour"] == dep_hour)]
+    climo = climo[climo["origin"] == origin].dropna(subset=F.WEATHER_FEATURES, how="all")
+    row = climo[(climo["month"] == flight_day.month) & (climo["dep_hour"] == dep_hour)]
     if not row.empty:
         return row.iloc[0][F.WEATHER_FEATURES].to_dict(), "typical weather (history)"
 
+    if not climo.empty:
+        return empty, "no history for this airport in that month and hour"
     return empty, "no weather data for this airport"
 
 
@@ -174,6 +175,7 @@ def predict_flight(carrier, origin, dest, flight_num, flight_day, dep_time) -> d
     return {
         "probability": probability,
         "label": risk_label(probability),
+        "route_known": f"{origin}-{dest}" in artifacts["route_info"].index,
         "carrier_rate": float(row["carrier_rate"].iloc[0]),
         "route_rate": float(row["route_rate"].iloc[0]),
         "origin_hour_rate": float(row["origin_hour_rate"].iloc[0]),

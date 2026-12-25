@@ -26,7 +26,8 @@ CITY_TO_AIRPORT = {
     "seattle": "SEA", "miami": "MIA", "boston": "BOS", "las vegas": "LAS",
     "phoenix": "PHX", "orlando": "MCO", "washington": "DCA", "dulles": "IAD",
     "minneapolis": "MSP", "detroit": "DTW", "philadelphia": "PHL", "charlotte": "CLT",
-    "san diego": "SAN", "portland": "PDX", "salt lake": "SLC", "nashville": "BNA",
+    "san diego": "SAN", "san antonio": "SAT", "san juan": "SJU",
+    "portland": "PDX", "salt lake": "SLC", "nashville": "BNA",
     "austin": "AUS", "tampa": "TPA", "honolulu": "HNL", "san jose": "SJC",
     "new orleans": "MSY", "kansas city": "MCI", "st louis": "STL", "saint louis": "STL",
     "pittsburgh": "PIT", "raleigh": "RDU", "baltimore": "BWI", "fort lauderdale": "FLL",
@@ -81,19 +82,31 @@ def find_flight_number(text: str, carriers: list[str]) -> tuple[int | None, str 
     return None, None
 
 
-def find_airports(text: str, airports: set[str]) -> list[tuple[int, str]]:
-    """Every airport mentioned, as (position in text, code), in order of appearance."""
+def find_airports(text: str, airports: set[str], bare_code: bool = False) -> list[tuple[int, str]]:
+    """Every airport mentioned, as (position in text, code), in order of appearance.
+
+    bare_code: also accept a message that is only a lowercase code, such as "lax".
+    """
     lower = text.lower()
     found: list[tuple[int, str]] = []
+    city_spans: list[tuple[int, int]] = []
     for city, code in CITY_TO_AIRPORT.items():
         if code not in airports:
             continue
         for m in re.finditer(r"\b" + re.escape(city) + r"\b", lower):
             found.append((m.start(), code))
+            city_spans.append(m.span())
     for m in re.finditer(r"\b[A-Za-z]{3}\b", text):
         token = m.group(0)
         if token.upper() not in airports:
             continue
+        if any(start <= m.start() < end for start, end in city_spans):
+            continue                              # the "San" of "San Francisco" is not the code SAN
+        if bare_code and text.strip() == token:
+            found.append((m.start(), token.upper()))
+            continue
+        if token.lower() == "san" and not token.isupper():
+            continue                              # start of a city we don't know ("San Angelo")
         before = lower[:m.start()]
         after_keyword = re.search(r"\b(from|to)\s*$", before) is not None
         if token.isupper() or after_keyword:      # "ATL" or "to lax", not "the" or "see"
@@ -101,9 +114,14 @@ def find_airports(text: str, airports: set[str]) -> list[tuple[int, str]]:
     return sorted(found)
 
 
-def assign_airports(text: str, airports: set[str]) -> dict:
-    """Work out which airport is the origin and which is the destination."""
-    mentions = find_airports(text, airports)
+def assign_airports(text: str, airports: set[str], bare_slot: str = "origin",
+                    bare_code: bool = False) -> dict:
+    """Work out which airport is the origin and which is the destination.
+
+    bare_slot says what a single airport without "from" or "to" means. It is
+    "dest" when the chat already knows the origin and is waiting for the destination.
+    """
+    mentions = find_airports(text, airports, bare_code)
     if not mentions:
         return {}
     lower = text.lower()
@@ -138,9 +156,11 @@ def assign_airports(text: str, airports: set[str]) -> dict:
             result["dest"] = next((c for c in after if c != result.get("origin")), None)
     else:
         codes = [c for _, c in mentions]
-        result["origin"] = codes[0]
-        if len(codes) > 1 and codes[1] != codes[0]:
-            result["dest"] = codes[1]
+        if len(set(codes)) == 1:
+            result[bare_slot] = codes[0]
+        else:
+            result["origin"] = codes[0]
+            result["dest"] = next(c for c in codes if c != codes[0])
     return {k: v for k, v in result.items() if v}
 
 
@@ -174,7 +194,10 @@ def find_date(text: str, today: date) -> date | None:
         return today + timedelta(days=int(m.group(1)))
     for i, name in enumerate(WEEKDAYS):
         if re.search(r"\b" + name + r"\b", lower):
-            return today + timedelta(days=(i - today.weekday()) % 7)   # this coming weekday
+            days = (i - today.weekday()) % 7                           # this coming weekday
+            if days == 0 and re.search(r"\bnext\s+" + name + r"\b", lower):
+                days = 7                                               # "next friday" said on a Friday
+            return today + timedelta(days=days)
     return None
 
 
@@ -201,7 +224,7 @@ def find_time(text: str) -> time | None:
         return time(12, 0)
     if re.search(r"\bmidnight\b", lower):
         return time(0, 0)
-    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)", lower)
+    m = re.search(r"(?<![\d.:])(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)", lower)
     if m:
         hour = int(m.group(1)) % 12
         if m.group(3).startswith("p"):
@@ -216,12 +239,21 @@ def find_time(text: str) -> time | None:
 
 
 def find_hour_shift(text: str) -> int | None:
-    """'2 hours later' -> +2, '90 minutes earlier' -> -90 (in minutes)."""
-    m = re.search(r"\b(\d{1,2})\s*(hours?|hrs?|minutes?|mins?)\s*(later|after|earlier|before)\b", text.lower())
+    """'2.5 hours later' -> +150, '1 hour 30 minutes earlier' -> -90 (in minutes)."""
+    lower = re.sub(r"\b(\d+) and a half\b", r"\1.5", text.lower())
+    lower = re.sub(r"\b(?:an?|1|one) hour and a half\b", "1.5 hours", lower)
+    lower = re.sub(r"\bhalf (?:an? )?hour\b", "30 minutes", lower)
+    number = r"(?<![\w.])(\d{1,3}(?:\.\d+)?|an?)\s*"
+    m = re.search(r"(?:" + number + r"(?:hours?|hrs?)\s*(?:and\s+)?)?"
+                  + number + r"(hours?|hrs?|minutes?|mins?)\s*(later|after|earlier|before)\b", lower)
     if not m:
         return None
-    amount = int(m.group(1)) * (60 if m.group(2).startswith("h") else 1)
-    return amount if m.group(3) in ("later", "after") else -amount
+
+    def value(word: str | None) -> float:
+        return 0 if word is None else 1 if word in ("a", "an") else float(word)
+
+    amount = round(value(m.group(1)) * 60 + value(m.group(2)) * (60 if m.group(3).startswith("h") else 1))
+    return amount if m.group(4) in ("later", "after") else -amount
 
 
 # ----------------------------------------------------------------------------
@@ -282,13 +314,20 @@ class FlightChat:
         updates = self._extract(text)
         shift = find_hour_shift(text)
         if shift is not None and self.slots["time"] is not None:
-            base = datetime.combine(date.today(), self.slots["time"])
-            updates["time"] = (base + timedelta(minutes=shift)).time()
+            day = updates.get("date") or self.slots["date"]
+            moved = datetime.combine(day or self.today_fn(), self.slots["time"]) + timedelta(minutes=shift)
+            updates["time"] = moved.time()
+            if day:
+                updates["date"] = moved.date()       # the shift may cross midnight
 
         if not updates:
             if re.search(r"^(hi|hello|hey|hiya|good (morning|afternoon|evening))\b", lower):
                 return self.greeting()
             return ("Sorry, I didn't catch a flight detail in that. " + self._ask_next())
+
+        # A flight number belongs to its airline: "what about Delta?" must not turn UA 100 into DL 100.
+        if self.slots["carrier"] and updates.get("carrier", self.slots["carrier"]) != self.slots["carrier"]:
+            updates.setdefault("flight_num", None)
 
         for key, value in updates.items():
             if key == "date" and not (MIN_DATE <= value <= MAX_DATE):
@@ -314,7 +353,11 @@ class FlightChat:
             found["carrier"] = carrier
         if flight_num is not None:
             found["flight_num"] = flight_num
-        found.update(assign_airports(text, self.airports))
+        waiting_for_dest = self.slots["origin"] and not self.slots["dest"]
+        # Only while an airport is missing: later on, "sat" means Saturday, not San Antonio (SAT).
+        waiting_for_airport = not (self.slots["origin"] and self.slots["dest"])
+        found.update(assign_airports(text, self.airports, "dest" if waiting_for_dest else "origin",
+                                     bare_code=waiting_for_airport))
         day = find_date(text, self.today_fn())
         if day:
             found["date"] = day
@@ -357,9 +400,13 @@ class FlightChat:
         number = f" {s['carrier']}{s['flight_num']}" if s["flight_num"] else ""
         when = f"{s['date'].strftime('%a %d %b %Y')} at {s['time'].strftime('%H:%M')}"
         pct = round(result["probability"] * 100)
+        warning = "" if result["route_known"] else (
+            f"⚠️ I have no {s['origin']} → {s['dest']} flights in my 2023–2024 records, "
+            "so this may not be a real nonstop route and the estimate is only a rough guess.\n\n")
         return (
             f"**{pct}% chance** ({result['label']}) that {name}{number} from "
             f"**{s['origin']} → {s['dest']}** on {when} arrives 15+ minutes late.\n\n"
+            f"{warning}"
             f"Ask me to change anything, for example *what if it leaves 2 hours later?*, "
             f"*try friday*, or *why?* to see the reasons."
         )
@@ -369,10 +416,11 @@ class FlightChat:
             return "Tell me about a flight first, then I can explain the estimate."
         r = self.last_answer
         s = self.slots
+        route_note = "" if r["route_known"] else " (overall average, no history for this route)"
         return (
             f"Here is what went into the estimate for **{s['origin']} → {s['dest']}**:\n\n"
             f"- Typical late rate for {self.airline_names.get(s['carrier'], s['carrier'])}: {r['carrier_rate']:.0%}\n"
-            f"- Typical late rate for this route: {r['route_rate']:.0%}\n"
+            f"- Typical late rate for this route: {r['route_rate']:.0%}{route_note}\n"
             f"- Typical late rate leaving {s['origin']} around {s['time'].hour:02d}:00: {r['origin_hour_rate']:.0%}\n"
             f"- Weather at {s['origin']} ({r['weather_source']}): {r['weather_text']}\n\n"
             "The model combines these with the date, time and distance. "

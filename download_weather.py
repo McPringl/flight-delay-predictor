@@ -8,7 +8,7 @@ Sources (both free, no API key needed):
 Times are requested in the AIRPORT'S LOCAL time zone (timezone=auto), because
 BTS scheduled departure times (CRSDepTime) are also local clock times.
 
-Output: data/weather_hourly.parquet
+Output: data/weather_hourly.parquet (and models/airports.parquet, airport coordinates for the app)
   columns: origin (IATA), local_time (naive local datetime, hourly),
            temperature_c, precipitation_mm, wind_kmh, wind_gust_kmh
 
@@ -23,6 +23,7 @@ import pandas as pd
 import requests
 
 DATA_DIR = Path(__file__).parent / "data"
+MODEL_DIR = Path(__file__).parent / "models"
 FLIGHTS_FILE = DATA_DIR / "flights_raw.parquet"
 OUT_FILE = DATA_DIR / "weather_hourly.parquet"
 PARTS_DIR = DATA_DIR / "weather_parts"     # one file per airport, so a crash does not lose work
@@ -117,9 +118,10 @@ def main() -> None:
     weather.to_parquet(OUT_FILE, index=False)
 
     # Also save the coordinates of the airports we have weather for.
-    # The web app needs them to ask for a live forecast.
+    # The web app needs them to ask for a live forecast, so they go in models/ (kept in git).
+    MODEL_DIR.mkdir(exist_ok=True)
     coords.reset_index().loc[lambda d: d["iata"].isin(weather["origin"].unique())] \
-        .to_parquet(DATA_DIR / "airports.parquet", index=False)
+        .to_parquet(MODEL_DIR / "airports.parquet", index=False)
     print(f"\nSaved {len(weather):,} hourly weather rows for {weather['origin'].nunique()} airports")
 
 
