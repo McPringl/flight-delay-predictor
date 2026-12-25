@@ -96,6 +96,7 @@ The chatbot needs an airline, a departure airport, an arrival airport, a date, a
 
 - The model predicts late arrivals only. It does not predict cancellations.
 - The chatbot understands common phrasing, not every sentence. Unusual wording may need to be rephrased.
+- The chatbot knows the names of the larger US cities. For other airports, use the 3-letter code; it says so when it does not recognise a place.
 - "Next week" and similar phrases are not understood. Use a specific date instead.
 - Weather for later dates is a typical value, not a forecast, so those estimates are less precise.
 - Only the 150 busiest airports have weather data. Flights from other airports still get a prediction, but without weather.
