@@ -14,6 +14,8 @@ rem app.py is run by Streamlit as a file, so it and the modules it imports are l
   --collect-all streamlit --collect-all lightgbm ^
   --exclude-module sklearn --exclude-module matplotlib --exclude-module tkinter || exit /b 1
 
+.venv-build\Scripts\python collect_licenses.py dist\FlightDelayChat\THIRD_PARTY_LICENSES.txt || exit /b 1
+
 echo.
 echo Done. Open dist\FlightDelayChat\FlightDelayChat.exe
 echo To share the app, zip the whole dist\FlightDelayChat folder.
