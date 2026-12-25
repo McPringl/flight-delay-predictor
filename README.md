@@ -30,9 +30,10 @@ The most useful features were the historical late rate of the origin airport at 
 | `predictor.py` | Builds the model input for one flight and returns the estimate |
 | `chatbot.py` | The conversation logic: understands messages, remembers the flight, asks for missing details |
 | `app.py` | The Streamlit chat page |
+| `test_chat.py` | Tests for the chatbot and the predictor |
 | `models/` | Trained model, lookup tables, and metrics |
 
-`data/` is not in the repository. It is created by the scripts below.
+`data/` is not in the repository. It is created by the scripts below and is only needed for training.
 
 ## Setup
 
@@ -44,7 +45,7 @@ pip install pandas numpy lightgbm scikit-learn streamlit requests pyarrow
 
 ## Usage
 
-Run these once, in order, from the project folder:
+The trained model is included, so you can go straight to the chat page. To rebuild it from the raw data, run these in order from the project folder:
 
 ```bash
 python download_data.py
@@ -65,6 +66,12 @@ Then open http://localhost:8501 in your browser and type your flight, for exampl
 - *Delta from Atlanta to LAX tomorrow at 9:30 am*
 - *Is AA 1234 from Chicago to Miami on Nov 20 at 14:35 going to be late?*
 - *I want to fly United from Denver to Seattle on Friday at 6 pm*
+
+To run the tests (no internet needed):
+
+```bash
+python -m unittest
+```
 
 Follow-up messages:
 
@@ -89,6 +96,7 @@ The chatbot needs an airline, a departure airport, an arrival airport, a date, a
 
 - The model predicts late arrivals only. It does not predict cancellations.
 - The chatbot understands common phrasing, not every sentence. Unusual wording may need to be rephrased.
+- The chatbot knows the names of the larger US cities. For other airports, use the 3-letter code; it says so when it does not recognise a place.
 - "Next week" and similar phrases are not understood. Use a specific date instead.
 - Weather for later dates is a typical value, not a forecast, so those estimates are less precise.
 - Only the 150 busiest airports have weather data. Flights from other airports still get a prediction, but without weather.
