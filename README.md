@@ -31,6 +31,8 @@ The most useful features were the historical late rate of the origin airport at 
 | `chatbot.py` | The conversation logic: understands messages, remembers the flight, asks for missing details |
 | `app.py` | The Streamlit chat page |
 | `test_chat.py` | Tests for the chatbot and the predictor |
+| `desktop.py` | Shows the chat in its own window, for the Windows app |
+| `build_exe.bat` | Builds the Windows app from `desktop.py` |
 | `models/` | Trained model, lookup tables, and metrics |
 
 `data/` is not in the repository. It is created by the scripts below and is only needed for training.
@@ -81,6 +83,18 @@ Follow-up messages:
 - *start over* clears the conversation
 
 The chatbot needs an airline, a departure airport, an arrival airport, a date, and a time. Flight numbers are optional.
+
+## Windows app
+
+To build a version that runs without installing Python, run this on Windows:
+
+```bat
+build_exe.bat
+```
+
+It creates the folder `dist\FlightDelayChat`. Open `FlightDelayChat.exe` inside it. To share the app, zip the whole folder, because the `.exe` needs the files next to it. Windows may warn about an unknown publisher, since the app is not signed.
+
+If the app does not start, see `FlightDelayChat.log` in your temporary folder (`%TEMP%`).
 
 ## How it works
 
